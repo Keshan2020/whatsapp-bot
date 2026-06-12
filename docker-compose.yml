@@ -1,0 +1,215 @@
+version: '3.8'
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-restart: &restart-policy
+  restart: unless-stopped
+
+services:
+  # ===========================================================================
+  # PostgreSQL Database
+  # ===========================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: whatsapp-postgres
+    <<: *restart-policy
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-whatsapp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMeUseAStrongPassword123!}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsapp_bot}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-whatsapp} -d ${POSTGRES_DB:-whatsapp_bot}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ===========================================================================
+  # ChromaDB Vector Database
+  # ===========================================================================
+  chroma:
+    image: ghcr.io/chroma-core/chroma:latest
+    container_name: whatsapp-chroma
+    <<: *restart-policy
+    logging: *default-logging
+    environment:
+      IS_PERSISTENT: "TRUE"
+      PERSIST_DIRECTORY: /chroma/chroma-data
+      ANONYMIZED_TELEMETRY: "FALSE"
+      CHROMA_SERVER_HOST: 0.0.0.0
+      CHROMA_SERVER_HTTP_PORT: 8000
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma-data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8000"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  # ===========================================================================
+  # Ollama AI Server
+  # ===========================================================================
+  ollama:
+    image: ollama/ollama:latest
+    container_name: whatsapp-ollama
+    <<: *restart-policy
+    logging: *default-logging
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      OLLAMA_HOST: 0.0.0.0
+    healthcheck:
+      test: ["CMD", "ollama", "--version"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ===========================================================================
+  # Backend API (Python FastAPI)
+  # ===========================================================================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: whatsapp-backend
+    <<: *restart-policy
+    logging: *default-logging
+    expose:
+      - "8000"
+    environment:
+      POSTGRES_SERVER: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-whatsapp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMeUseAStrongPassword123!}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsapp_bot}
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
+      OLLAMA_HOST: http://ollama:11434
+      WHATSAPP_BRIDGE_URL: http://whatsapp-bridge:3001
+      WHATSAPP_BRIDGE_TOKEN: ${WHATSAPP_BRIDGE_TOKEN:-}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required. Set it in .env or environment.}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      UPLOAD_DIR: ${UPLOAD_DIR:-/app/data/uploads}
+      MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-10485760}
+      MAX_IMAGE_SIZE: ${MAX_IMAGE_SIZE:-5242880}
+      MAX_AUDIO_SIZE: ${MAX_AUDIO_SIZE:-26214400}
+      MAX_DOCUMENT_SIZE: ${MAX_DOCUMENT_SIZE:-52428800}
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8080"]}
+      RATE_LIMIT_AUTH_MAX: ${RATE_LIMIT_AUTH_MAX:-10}
+      RATE_LIMIT_AUTH_WINDOW: ${RATE_LIMIT_AUTH_WINDOW:-60}
+      RATE_LIMIT_GENERAL_MAX: ${RATE_LIMIT_GENERAL_MAX:-100}
+      RATE_LIMIT_GENERAL_WINDOW: ${RATE_LIMIT_GENERAL_WINDOW:-60}
+      RATE_LIMIT_UPLOAD_MAX: ${RATE_LIMIT_UPLOAD_MAX:-20}
+      RATE_LIMIT_UPLOAD_WINDOW: ${RATE_LIMIT_UPLOAD_WINDOW:-60}
+      TESSERACT_CMD: ${TESSERACT_CMD:-tesseract}
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
+      VISION_MODEL: ${VISION_MODEL:-llava:latest}
+      USE_SQLITE: "false"
+    volumes:
+      - uploads_data:/app/data/uploads
+      - ./backend/logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+
+  # ===========================================================================
+  # WhatsApp Baileys Bridge (Node.js)
+  # ===========================================================================
+  whatsapp-bridge:
+    build:
+      context: ./whatsapp-bridge
+      dockerfile: Dockerfile
+    container_name: whatsapp-bridge
+    <<: *restart-policy
+    logging: *default-logging
+    expose:
+      - "3001"
+    environment:
+      PORT: 3001
+      BACKEND_URL: http://nginx/api/v1
+      SESSION_DIR: /app/whatsapp_session
+      MEDIA_DIR: /app/media
+      LOG_LEVEL: info
+      RECONNECT_INTERVAL: 5000
+      MAX_RECONNECT_ATTEMPTS: 10
+    volumes:
+      - whatsapp_session_data:/app/whatsapp_session
+      - whatsapp_media_data:/app/media
+    depends_on:
+      backend:
+        condition: service_started
+
+  # ===========================================================================
+  # Nginx Reverse Proxy + Frontend Static Files
+  # ===========================================================================
+  nginx:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: whatsapp-nginx
+    <<: *restart-policy
+    logging: *default-logging
+    ports:
+      - "${NGINX_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_started
+      whatsapp-bridge:
+        condition: service_started
+
+  # ===========================================================================
+  # n8n Workflow Automation (Optional)
+  # ===========================================================================
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: whatsapp-n8n
+    <<: *restart-policy
+    logging: *default-logging
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://localhost:5678/}
+      N8N_METRICS: "false"
+      N8N_SKIP_WEBHOOK_DEREGISTRATION_SHUTDOWN: "true"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+    driver: local
+  chroma_data:
+    driver: local
+  ollama_data:
+    driver: local
+  uploads_data:
+    driver: local
+  whatsapp_session_data:
+    driver: local
+  whatsapp_media_data:
+    driver: local
+  n8n_data:
+    driver: local

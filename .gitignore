@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+*.log
+logs/
+*.whl
+venv/
+.env
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Frontend
+frontend/dist/
+frontend/build/
+
+# Data
+data/postgres/
+data/chroma/
+data/ollama/
+data/n8n/
+data/uploads/*
+data/whatsapp_session/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Docker
+docker-compose.override.yml
+
+# Environment
+backend/.env
+whatsapp-bridge/.env
+frontend/.env

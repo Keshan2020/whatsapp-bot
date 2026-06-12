@@ -1,0 +1,12 @@
+venv/
+__pycache__/
+*.pyc
+.env
+.env.example
+.git/
+logs/*.log
+data/
+whatsapp_bot.db
+alembic/versions/
+*.md
+start_server.ps1
